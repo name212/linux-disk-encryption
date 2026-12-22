@@ -1,2 +1,288 @@
 # linux-disk-encryption
-Manual for disk encryption with using remote key via Tang
+
+A ready-to-use setup for Network-Bound Disk Encryption (**NBDE**) of LUKS2 volumes using **Tang** and **Clevis**, protected by an IP-restricted **Nginx reverse proxy**.
+
+## Architecture & Security Model
+
+The **Clevis (client on the storage server)** + **Tang (server on the local network)** setup relies on the McCallum-Relyea Diffie-Hellman key exchange scheme:
+
+1. **Tang never stores your disk encryption keys.** The Tang host only stores its own asymmetric key pair (`.jwk` files) used for cryptographic exchanges.
+2. **The encrypted key lives inside the LUKS2 header on your server.** During binding, Clevis generates a high-entropy key, encrypts it with Tang's public key, and stores the resulting JWE payload in a LUKS2 keyslot.
+3. **Strict IP isolation via Nginx (`network_mode: host`).** The `tang` container binds exclusively to `127.0.0.1:7501`. The `tang-proxy` container runs as an unprivileged `nginx` user, validates environment variables on startup, listens on a dedicated static IP (`TANG_PROXY_ADDR`), and allows traffic only from the target server (`TANG_ALLOWED_IP`).
+
+### Threat Model
+* **Only the storage server is stolen or seized:** The volume cannot be unlocked outside your local network without access to the Tang server.
+* **Only the Tang device (e.g., router) is stolen or compromised:** It holds neither your data nor the LUKS keys for your disks.
+* **Network outage or Tang is offline:** Automatic unlock will fail gracefully (`nofail`), and you can still unlock the volume manually using the backup LUKS2 passphrase.
+
+---
+
+## Repository Structure
+
+```text
+tang-compose/
+├── Makefile                 # Multi-arch image builds and compose management
+├── makefile-inc/common/     # Shared Make utilities submodule
+├── compose.yaml             # Service definitions for tang and tang-proxy
+├── .env.example             # Environment variables template
+├── tang/
+│   └── Dockerfile           # Tang server image wrapper
+└── proxy/
+    └── Dockerfile           # Non-root Nginx proxy with validating entrypoint
+```
+
+---
+
+## Part 1. Deploying the Tang Server
+
+You can run Tang on any always-on device in your local network: an **OpenWrt** router, a home NAS, a Raspberry Pi, or another Linux host.
+
+### 1.1. Assign a Dedicated Static IP (Recommended)
+
+Avoid binding clients to your router's primary gateway IP (e.g., `192.168.1.1`). Assign a free static IP outside your DHCP pool (e.g., **`192.168.1.250`**) as an IP alias. If the Tang host ever fails, you can spin up Tang with this exact IP on another machine without touching your storage server configuration.
+
+**On an OpenWrt router (via SSH):**
+```bash
+uci add_list network.lan.ipaddr='192.168.1.250/24'
+uci commit network
+/etc/init.d/network reload
+```
+*(Or via LuCI: **Network → Interfaces → Edit (LAN) → IPv4 address** → add `192.168.1.250/24`).*
+
+**On a standard Linux host (temporary alias via `iproute2`):**
+```bash
+sudo ip addr add 192.168.1.250/24 dev eth0
+```
+
+### 1.2. Build and Push Custom Multi-Arch Images (Optional)
+
+This repository supports multi-architecture builds (`linux/amd64`, `linux/arm64`) so you can mirror the images into your own container registry:
+
+```bash
+git clone --recurse-submodules <YOUR_REPO_URL>
+cd tang-compose
+
+# Build and push both images to your registry
+make build/all REGISTRY=ghcr.io/your-username IMAGE_TAG=v1.0.0
+```
+
+### 1.3. Configure and Start Docker Compose
+
+1. Copy `.env.example` to `.env` and adjust the values:
+```bash
+cp .env.example .env
+```
+
+Example `.env`:
+```env
+REGISTRY=ghcr.io/your-username
+IMAGE_TAG=v1.0.0
+
+# Dedicated IP:PORT for the Nginx proxy to listen on
+TANG_PROXY_ADDR=192.168.1.250:7500
+
+# IPv4 address (or CIDR) of the storage server allowed to query Tang
+TANG_ALLOWED_IP=192.168.1.100
+```
+
+2. Start the stack:
+```bash
+make tang/run
+# Or directly with docker compose:
+# docker compose --env-file .env -f compose.yaml up -d
+```
+
+3. Verify connectivity **from the allowed storage server (`192.168.1.100`)**:
+```bash
+curl -s http://192.168.1
+```
+You should receive a JSON response containing a `payload` field. Requests from any other IP on the network will receive `403 Forbidden`.
+
+4. **Back up your Tang keys:**
+On first startup, Tang generates two `.jwk` files inside `./tang-keys`. Store a copy of these files in your password manager or offline backup—they are required if you ever need to migrate Tang to replacement hardware.
+
+---
+## Part 2. Configuring the Storage Server (NVMe + LUKS2 + Clevis)
+
+The following steps assume an unencrypted root filesystem (`/`) and a secondary NVMe drive (e.g., `/dev/nvme1n1`) used for data storage. Verify your target device name with `lsblk` first.
+
+> **Warning:** All existing data on `/dev/nvme1n1` will be permanently erased.
+
+### 2.1. Partitioning, LUKS2 Encryption, and `ext4` Formatting
+
+1. **Create a GPT partition table and a single primary partition (`/dev/nvme1n1p1`):**
+```bash
+sudo parted -s /dev/nvme1n1 mklabel gpt
+sudo parted -s /dev/nvme1n1 mkpart primary 0% 100%
+```
+
+2. **Initialize the LUKS2 container and open it:**
+Set a strong backup passphrase—this remains your emergency recovery method if Tang is unreachable.
+```bash
+sudo cryptsetup luksFormat --type luks2 /dev/nvme1n1p1
+sudo cryptsetup open /dev/nvme1n1p1 nvme_crypt
+```
+
+3. **Format the unlocked mapper device with `ext4` and create a mount point:**
+```bash
+sudo mkfs.ext4 -m 1 -L data /dev/mapper/nvme_crypt
+sudo mkdir -p /mnt/data
+```
+
+### 2.2. Installing Clevis Client Packages
+
+Install `clevis` along with its LUKS and `systemd` integration packages for your distribution:
+
+* **Debian / Ubuntu:**
+  ```bash
+  sudo apt update && sudo apt install -y clevis clevis-luks clevis-systemd
+  ```
+
+* **RHEL / AlmaLinux / Rocky Linux / Fedora:**
+  ```bash
+  sudo dnf install -y clevis clevis-luks clevis-systemd
+  ```
+
+* **Arch Linux:**
+  ```bash
+  sudo pacman -S --needed clevis
+  ```
+
+### 2.3. Binding the LUKS2 Volume to Tang
+
+1. **Bind `/dev/nvme1n1p1` to your Tang proxy endpoint:**
+```bash
+sudo clevis luks bind -d /dev/nvme1n1p1 tang '{"url":"http://192.168.1.250:7500"}'
+```
+Clevis will display the Tang signing key thumbprint and prompt `Do you wish to trust these keys? [ynYN]`. Press `y` and enter your backup LUKS passphrase.
+
+2. **Enable the `systemd` auto-unlock service:**
+```bash
+sudo systemctl enable --now clevis-luks-askpass.path
+```
+*(Note: On RHEL/Fedora systems, the unit may be named `clevis-luks-askpass.path`; verify with `systemctl list-unit-files | grep clevis`).*
+
+### 2.4. Configuring `/etc/crypttab` and `/etc/fstab`
+
+1. **Retrieve both UUIDs** (the underlying LUKS partition UUID and the inner `ext4` filesystem UUID):
+```bash
+echo "CRYPT_UUID=$(sudo blkid -s UUID -o value /dev/nvme1n1p1)"
+echo "FS_UUID=$(sudo blkid -s UUID -o value /dev/mapper/nvme_crypt)"
+```
+
+2. **Add the LUKS mapping to `/etc/crypttab`** using `CRYPT_UUID`:
+```text
+nvme_crypt  UUID=<CRYPT_UUID>  none  luks,discard,nofail,_netdev
+```
+
+3. **Add the mount entry to `/etc/fstab`** using `FS_UUID`:
+```text
+UUID=<FS_UUID>  /mnt/data  ext4  defaults,nofail,discard,_netdev  0  2
+```
+
+* **`_netdev`**: Instructs `systemd` to wait until the network stack is online before attempting to unlock and mount the device.
+* **`nofail`**: Prevents boot hangs if the Tang server is unreachable or the drive is detached.
+* **`discard`**: Enables TRIM passthrough for NVMe longevity (alternatively, rely on `fstrim.timer`).
+
+### 2.5. Pre-Reboot Verification
+
+Test automatic unlocking and mounting without rebooting the server:
+
+```bash
+# Unmount if mounted, then close the LUKS device
+sudo umount /mnt/data 2>/dev/null || true
+sudo cryptsetup close nvme_crypt
+
+# Trigger Clevis unlock via Tang and mount via fstab
+sudo clevis luks unlock -d /dev/nvme1n1p1 -n nvme_crypt
+sudo mount -a
+
+# Confirm the volume is mounted
+df -h /mnt/data
+```
+If `/mnt/data` mounts cleanly without prompting for a passphrase, reboot the server to confirm end-to-end boot automation.
+
+---
+## Part 3. Disaster Recovery & Operational Edge Cases
+
+### 3.1. Scenario A: The Tang Host Dies (Migrating to a Backup Device)
+
+Because Tang is stateless aside from its `.jwk` key pair, you can restore automatic unlocking on any Linux machine (e.g., a laptop) in under two minutes without re-binding your storage server.
+
+1. **Identify the network interface name on the backup Linux host:**
+```bash
+ip -br a
+```
+
+2. **Temporarily assign the Tang static IP (`192.168.1.250`) to that interface:**
+*(This alias is non-persistent and automatically disappears upon reboot).*
+```bash
+sudo ip addr add 192.168.1.250/24 dev <INTERFACE_NAME>
+```
+
+3. **Restore your backed-up `.jwk` files into `./tang-keys/` and start the stack:**
+```bash
+mkdir -p tang-keys
+cp /path/to/backup/*.jwk ./tang-keys/
+make tang/run
+```
+
+4. **Reboot or unlock the storage server.** Once the primary router/Tang host is repaired, remove the temporary IP alias from the backup device:
+```bash
+sudo ip addr del 192.168.1.250/24 dev <INTERFACE_NAME>
+```
+
+> **What if the `.jwk` backup is also lost?**
+> Unlock the drive manually on the storage server using your backup LUKS2 passphrase (`sudo cryptsetup open /dev/nvme1n1p1 nvme_crypt`), remove the old Clevis keyslot (`sudo clevis luks unbind -d /dev/nvme1n1p1 -s <SLOT>`), and re-bind to a freshly deployed Tang instance.
+
+---
+
+### 3.2. Scenario B: Moving the NVMe Drive to a New Server
+
+The Clevis JWE metadata is stored directly inside the LUKS2 header on the NVMe drive itself, so the drive remains self-contained when moved to new hardware:
+
+1. **Install Clevis packages** on the new server (see Section 2.2) and enable the `systemd` askpass watcher:
+```bash
+sudo systemctl enable --now clevis-luks-askpass.path
+```
+
+2. **Allow the new server's IP in Tang Proxy:**
+Update `TANG_ALLOWED_IP` in `.env` on the Tang host (or assign the old server's static IP to the new server) and reload the stack:
+```bash
+make tang/run
+```
+
+3. **Configure `/etc/crypttab` and `/etc/fstab` on the new server:**
+Create the mount point (`sudo mkdir -p /mnt/data`), retrieve the `CRYPT_UUID` and `FS_UUID` via `blkid` (see Section 2.4), and add the entries with `_netdev,nofail`.
+
+4. **Reload `systemd` and mount:**
+```bash
+sudo systemctl daemon-reload
+sudo systemctl start cryptsetup.target
+sudo mount -a
+```
+
+---
+
+### 3.3. Scenario C: Upgrading Clevis or the Host OS
+
+Major OS upgrades (e.g., Debian/Ubuntu release upgrades) or `clevis` package updates rarely break existing LUKS2 bindings, as the JWE token format is stable. However, keep the following risks and checks in mind:
+
+* **Systemd Unit State Reset:** Distribution upgrades occasionally reset or rename `systemd` units (`clevis-luks-askpass.path`). Always verify that the path unit remains enabled after an upgrade.
+* **Network Ordering Race Conditions (`_netdev`):** If an OS upgrade switches network managers (e.g., `ifupdown` to `Netplan` or `systemd-networkd`), `network-online.target` may trigger before DHCP/static IP assignment completes, causing Clevis to time out during boot.
+* **Keyslot Corruption / Incompatibility:** Never delete your manual passphrase keyslot (usually slot `0`). Keep at least one passphrase slot active alongside the Clevis slot (`sudo cryptsetup luksDump /dev/nvme1n1p1` shows all active slots and Clevis tokens).
+
+#### Post-Upgrade Verification Checklist
+Run these checks after upgrading `clevis`, `cryptsetup`, `systemd`, or your OS release:
+
+```bash
+# 1. Verify active LUKS2 keyslots and Clevis tokens
+sudo cryptsetup luksDump /dev/nvme1n1p1
+sudo clevis luks list -d /dev/nvme1n1p1
+
+# 2. Confirm the systemd askpass path watcher is active and enabled
+systemctl status clevis-luks-askpass.path
+
+# 3. Verify network-online.target is enabled so _netdev waits for connectivity
+systemctl is-enabled systemd-networkd-wait-online.service NetworkManager-wait-online.service 2>/dev/null || true
+```
