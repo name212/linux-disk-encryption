@@ -242,12 +242,12 @@ echo "FS_UUID=$(sudo blkid -s UUID -o value /dev/mapper/nvme_crypt)"
 
 2. **Add the LUKS mapping to `/etc/crypttab`** using `CRYPT_UUID` (do **not** add `nofail` here, otherwise `systemd-cryptsetup-generator` skips automatic startup on boot):
 ```text
-nvme_crypt  UUID=<CRYPT_UUID>  none  luks,discard,_netdev,tries=3,x-systemd.device-timeout=20s
+nvme_crypt  UUID=<CRYPT_UUID>  none  luks,discard,_netdev,tries=3,timeout=15s
 ```
 
 3. **Add the mount entry to `/etc/fstab`** using `FS_UUID`:
 ```text
-UUID=<FS_UUID>  /mnt/data  ext4  defaults,nofail,discard,_netdev,x-systemd.device-timeout=20s  0  2
+UUID=<FS_UUID>  /mnt/data  ext4  defaults,nofail,discard,_netdev,x-systemd.device-timeout=15s  0  2
 ```
 
 4. **Enable required `systemd` targets and reload daemon:**
@@ -257,9 +257,11 @@ sudo systemctl daemon-reload
 ```
 
 * **`_netdev`**: Moves the cryptsetup unit under `remote-cryptsetup.target` so `systemd` waits until the network stack is online.
-* **`tries=3,x-systemd.device-timeout=20s`**: Allows up to 3 unlock attempts against Tang while capping the total wait time at 20 seconds instead of the default 90s.
-* **`nofail` (in `/etc/fstab`)**: Allows the OS to finish booting cleanly even if unlocking failed.
+* **`tries=3,timeout=15s`**: Allows up to 3 unlock attempts against Tang while capping the passphrase/unlock wait time at 15 seconds instead of hanging indefinitely on the console prompt.
+* **`nofail,x-systemd.device-timeout=15s` (in `/etc/fstab`)**: Allows the OS to finish booting cleanly within 15 seconds even if unlocking failed.
 * **`discard`**: Enables TRIM passthrough for NVMe longevity (alternatively, rely on `fstrim.timer`).
+
+> **Console Tip:** If you are watching the server console during boot while Tang is offline and want to skip the 15-second wait immediately, press **Enter** 3 times—after 3 empty attempts (`tries=3`), `systemd-cryptsetup` fails gracefully and boot continues.
 
 ### 2.5. Pre-Reboot Verification
 
