@@ -1,5 +1,4 @@
 ARG NGINX_IMAGE=nginx:alpine
-ARG NGINX_TAG=alpine
 
 FROM ${NGINX_IMAGE}
 
