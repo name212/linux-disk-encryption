@@ -331,14 +331,20 @@ Add the new server's IPv4 address (or subnet) to the comma-separated `TANG_ALLOW
 make nbde/run
 ```
 
-3. **Configure `/etc/crypttab` and `/etc/fstab` on the new server:**
-Create the mount point (`sudo mkdir -p /mnt/data`), retrieve the `CRYPT_UUID` and `FS_UUID` via `blkid` (see Section 2.4), and add the entries with `_netdev,nofail`.
+3. **Unlock the volume temporarily via Clevis to expose `/dev/mapper/nvme_crypt` and read both UUIDs:**
+```bash
+sudo clevis luks unlock -d /dev/nvme1n1p1 -n nvme_crypt
+echo "CRYPT_UUID=\$(sudo blkid -s UUID -o value /dev/nvme1n1p1)"
+echo "FS_UUID=\$(sudo blkid -s UUID -o value /dev/mapper/nvme_crypt)"
+```
 
-4. **Enable `remote-cryptsetup.target`, reload `systemd`, and mount:**
+4. **Configure `/etc/crypttab` and `/etc/fstab` on the new server:**
+Create the mount point (`sudo mkdir -p /mnt/data`) and add both entries using `CRYPT_UUID` and `FS_UUID` (see Section 2.4).
+
+5. **Enable `remote-cryptsetup.target`, reload `systemd`, and mount:**
 ```bash
 sudo systemctl enable remote-cryptsetup.target systemd-networkd-wait-online.service
 sudo systemctl daemon-reload
-sudo systemctl start remote-cryptsetup.target
 sudo mount -a
 ```
 
