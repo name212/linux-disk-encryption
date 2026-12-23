@@ -61,7 +61,16 @@ sudo ip addr add 192.168.1.250/24 dev eth0
 
 ### 1.2. Build and Push Custom Multi-Arch Images (Optional)
 
-You can use pre-built images from `name212/nbde` or build and push your own multi-architecture (`linux/amd64`, `linux/arm64`) images using `build.mk` (tags are versioned using the `VERSION` file):
+You can use pre-built images from `name212/nbde`: 
+- `nmit212/nbde:v1-tang-git.a50fcc7a-git.ada56bcf`- tang
+- `nmit212/nbde:v1-proxy-nginx-1.30.9-alpine3.24` - tang proxy
+- `nmit212/nbde:v1-clevis-repo-debian-bookworm` - prepared clevis repo packages for `Debian Bookworm`
+- `nmit212/nbde:v1-clevis-repo-debian-trixie` - prepared clevis repo packages for `Debian Trixie`
+- `nmit212/nbde:v1-clevis-repo-ubuntu-24.04` - prepared clevis repo packages for `Ubuntu 24.04`
+- `nmit212/nbde:v1-clevis-repo-ubuntu-26.04` - prepared clevis repo packages for `Ubuntu 26.04`
+
+Or build and push your own multi-architecture (`linux/amd64`, `linux/arm64`) images using `build.mk` (tags are versioned using the `VERSION` file):
+
 
 ```bash
 git clone --recurse-submodules <YOUR_REPO_URL>
