@@ -172,11 +172,11 @@ nbde/run: export COMPOSE_FILE = $(COMPOSE_FILE_PATH)
 nbde/run: export COMPOSE_ENV = $(COMPOSE_ENV_PATH)
 nbde/run: export COMPOSE_ENV_EXAMPLE = $(COMPOSE_ENV_EXAMPLE_PATH)
 nbde/run: export COMPOSE_RUN_TARGET = nbde
-nbde/run: docker/compose/run ## Start Tang and Proxy via docker compose
+nbde/run: install/jq docker/compose/run ## Start Tang and Proxy via docker compose
 
 nbde/stop: export COMPOSE_FILE = $(COMPOSE_FILE_PATH)
 nbde/stop: export COMPOSE_ENV = $(COMPOSE_ENV_PATH)
-nbde/stop: docker/compose/stop ## Stop Tang and Proxy docker compose
+nbde/stop: install/jq docker/compose/stop ## Stop Tang and Proxy docker compose
 
 nbde/logs: export COMPOSE_FILE = $(COMPOSE_FILE_PATH)
 nbde/logs: export COMPOSE_ENV = $(COMPOSE_ENV_PATH)

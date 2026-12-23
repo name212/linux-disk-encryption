@@ -12,15 +12,21 @@ services:
     image: "${TANG_IMAGE:?TANG_IMAGE is required}"
     container_name: "tang"
     restart: "unless-stopped"
-    read_only: true
     cap_drop:
       - "ALL"
+    cap_add:
+      - "CHOWN"
+      - "SETUID"
+      - "SETGID"
     security_opt:
       - "no-new-privileges:true"
     tmpfs:
       - "/tmp:rw,noexec,nosuid,size=16m"
     volumes:
-      - "${TANG_KEYS_HOST_PATH:-./tang-keys}:/var/db/tang"
+      - "${TANG_KEYS_HOST_PATH:-./tang-keys}:/db"
+    environment:
+      DOCKER_GID: "12345"
+      DOCKER_UID: "12345"
     networks:
       tang_net:
         ipv4_address: "${TANG_INTERNAL_IP:-172.31.255.254}"
@@ -41,6 +47,6 @@ services:
     environment:
       TANG_PROXY_ADDR: "${TANG_PROXY_ADDR:?TANG_PROXY_ADDR is required}"
       TANG_ALLOWED_IPS: "${TANG_ALLOWED_IPS:?TANG_ALLOWED_IPS is required}"
-      TANG_UPSTREAM: "${TANG_INTERNAL_IP:-172.31.255.254}:80"
+      TANG_UPSTREAM: "${TANG_INTERNAL_IP:-172.31.255.254}:8080"
     depends_on:
       - "tang"
