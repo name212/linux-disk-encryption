@@ -39,9 +39,10 @@ function nbde_image_tag() { \
 		echo_error "get empty ndbe version from '$$version_file'"; \
 		return 1; \
 	fi; \
-	local re="^v?[0-9](.[0-9]+)?(.[0-9]+)?$$"; \
+	local re="^v?[0-9]+(\.[0-9]+)?(\.[0-9]+)?$$"; \
 	if ! [[ "$$version" =~ $$re ]]; then \
-		echo_error "version '$$version' is not valid. Should be re '$$re'"; \
+		echo_error "version '$$version' is not valid. Should match '$$re'"; \
+		return 1; \
 	fi; \
 	if [[ "$$version" != v* ]]; then \
 		version="v$${version}"; \
@@ -59,7 +60,6 @@ DEBIAN_BASED_OSES ?= ubuntu:26.04 ubuntu:24.04 debian:trixie debian:bookworm
 CLEVIS_REPO_PREFIX_FOR_SUFFIX = clevis-repo
 
 nbde/build/clevis-repo/debian-based: export DOCKER_IMAGE_BUILD_PLATFORMS = $(PLATFORMS)
-nbde/build/clevis-repo/debian-based: export DOCKER_IMAGE_BUILD_AUTO_BUILDER = true
 nbde/build/clevis-repo/debian-based: export DOCKER_IMAGE_BUILD_AUTO_BUILDER = true
 nbde/build/clevis-repo/debian-based: docker/buildx/install-qemu ## Build and push multi-arch clevis packages repo
 	@##~ REGISTRY=URL                  - target docker registry (default: $(REGISTRY))
@@ -105,8 +105,8 @@ nbde/build/clevis-repo/debian-based: docker/buildx/install-qemu ## Build and pus
 		got_tags["$$os"]="$$res_tag"; \
 	done; \
 	echo_info "All clevis repo for debian based oses build:"; \
-	for os_t in "${!got_tags[@]}"; do \
-		echo_info "  $$os_t -> ${got_tags[$$os_t]}"; \
+	for os_t in "$${!got_tags[@]}"; do \
+		echo_info "  $$os_t -> $${got_tags[$$os_t]}"; \
 	done
 
 ##@ NBDE. Build and Push
@@ -120,7 +120,7 @@ nbde/build/tang: docker/buildx/install-qemu ## Build and push multi-arch Tang im
 	@##~ TANG_VERSION=VERSION_TAG - tang version tag (default: $(TANG_VERSION))
 	@${INCLUDE_NBDE_VERSION} \
 	target_tag=""; \
-	if ! target_tag="$$(nbde_image_tag "tang")"; then \
+	if ! target_tag="$$(nbde_image_tag "tang-$(TANG_VERSION)")"; then \
 		exit_with_err "Cannot get tang target image tag"; \
 	fi; \
 	declare -A build_args=( \
@@ -146,6 +146,7 @@ nbde/build/proxy: docker/buildx/install-qemu ## Build and push multi-arch Tang P
 	@##~ NGINX_VERSION=VERSION         - base image nginx version (default: $(NGINX_VERSION))
 	@##~ NGINX_ALPINE_VERSION=VERSION  - base alpine image nginx version (default: $(NGINX_ALPINE_VERSION))
 	@${INCLUDE_NBDE_VERSION} \
+	target_tag=""; \
 	tag_suffix="proxy-nginx-$(NGINX_VERSION)-$(NGINX_ALPINE_VERSION)"; \
 	if ! target_tag="$$(nbde_image_tag "$$tag_suffix")"; then \
 		exit_with_err "Cannot get proxy target image tag"; \
@@ -166,6 +167,22 @@ nbde/build/proxy: docker/buildx/install-qemu ## Build and push multi-arch Tang P
 
 
 
-nbde/build/all: build/tang build/proxy nbde/build/clevis-repo/debian-based ## Build and push all multi-arch images
+nbde/build/all: nbde/build/tang nbde/build/proxy nbde/build/clevis-repo/debian-based ## Build and push all multi-arch images
 
-.PHONY: nbde/build/clevis-repo/debian-based nbde/build/tang nbde/build/proxy
+##@ NBDE. Docker Compose
+
+nbde/run: export COMPOSE_FILE = $(COMPOSE_FILE_PATH)
+nbde/run: export COMPOSE_ENV = $(COMPOSE_ENV_PATH)
+nbde/run: export COMPOSE_ENV_EXAMPLE = $(COMPOSE_ENV_EXAMPLE_PATH)
+nbde/run: export COMPOSE_RUN_TARGET = nbde
+nbde/run: docker/compose/run ## Start Tang and Proxy via docker compose
+
+nbde/stop: export COMPOSE_FILE = $(COMPOSE_FILE_PATH)
+nbde/stop: export COMPOSE_ENV = $(COMPOSE_ENV_PATH)
+nbde/stop: docker/compose/stop ## Stop Tang and Proxy docker compose
+
+nbde/logs: export COMPOSE_FILE = $(COMPOSE_FILE_PATH)
+nbde/logs: export COMPOSE_ENV = $(COMPOSE_ENV_PATH)
+nbde/logs: docker/compose/logs ## Show logs for Tang and Proxy docker compose
+
+.PHONY: nbde/build/clevis-repo/debian-based nbde/build/tang nbde/build/proxy nbde/build/all nbde/run nbde/stop nbde/logs
