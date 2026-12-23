@@ -67,7 +67,7 @@ You can use pre-built images from `name212/nbde` or build and push your own mult
 git clone --recurse-submodules <YOUR_REPO_URL>
 cd linux-disk-encryption
 
-# Build and push Tang, Proxy, and offline Debian/Ubuntu Clevis repo images
+# Build and push Tang and Proxy repo images
 make nbde/build/all REGISTRY=your-dockerhub-user
 
 # Or build individual components:
@@ -85,8 +85,8 @@ cp .env.example .env
 
 Example `.env`:
 ```env
-TANG_IMAGE="name212/nbde:v1-tang-git.a50fcc7a_git.ada56bcf"
-TANG_PROXY_IMAGE="name212/nbde:v1-proxy-nginx-1.30.9-alpine3.24"
+TANG_IMAGE="nmit212/nbde:v1-tang-git.a50fcc7a-git.ada56bcf"
+TANG_PROXY_IMAGE="nmit212/nbde:v1-proxy-nginx-1.30.9-alpine3.24"
 
 # Dedicated IP:PORT for the Nginx proxy to listen on
 TANG_PROXY_ADDR="192.168.1.250:7500"
@@ -109,7 +109,7 @@ make nbde/run
 
 3. Verify connectivity **from an allowed storage server (`192.168.1.100`)**:
 ```bash
-curl -s http://192.168.1
+curl -s http://192.168.1.250:7500
 ```
 You should receive a JSON response containing a `payload` field. Requests from any IP not listed in `TANG_ALLOWED_IPS` will receive `403 Forbidden`.
 
@@ -125,6 +125,42 @@ The following steps assume an unencrypted root filesystem (`/`) and a secondary 
 
 ### 2.1. Partitioning, LUKS2 Encryption, and `ext4` Formatting
 
+**ATTENTION!**
+
+In the next steps we are using:
+- `/dev/nvme1n1` - as target device
+- `/dev/nvme1n1p1` - as target partition
+- `/mnt/data` - as mount point
+- `http://192.168.1.250:7500` - as tang server url
+- `nvme_crypt` - as crypttab device name.
+
+Device settings as nvme device, but this instruction also available for SATA devices.
+
+For find your device, please run `fdisk --list` for discovery your own target device.
+
+We **HIGH** recommended copy next steps to standalone file (for example `/root/enc-instruction.md`).
+
+**ATTENTION!** If you encrypt multiple devices, crypttab device name (`nvme_crypt`)
+**SHOULD BE DIFFERENT** for each device!
+
+Replace example device and mount point to your settings via: 
+```bash
+sed -i 's|/dev/nvme1n1|YOUR_OWN_DEVICE|' /root/enc-instruction.md 
+sed -i 's|/dev/nvme1n1p1|YOUR_OWN_PARTITION|' /root/enc-instruction.md 
+sed -i 's|/mnt/data|YOUR_OWN_MOUNT_POINT|' /root/enc-instruction.md 
+sed -i 's|http://192.168.1.250:7500|YOUR_OWN_TANG_SERVER_URL|' /root/enc-instruction.md 
+sed -i 's|nvme_crypt|YOUR_OWN_CRYPT_TAB_NAME|' /root/enc-instruction.md 
+```
+
+and use instructions from prepared `/root/enc-instruction.md` for prevent **LOST** data!
+
+In the future we add spatial script for automation. 
+
+0. **Install cryptsetup and parted**:
+```bash
+sudo apt update && sudo apt install -y cryptsetup parted
+```
+
 1. **Create a GPT partition table and a single primary partition (`/dev/nvme1n1p1`):**
 ```bash
 sudo parted -s /dev/nvme1n1 mklabel gpt
@@ -133,6 +169,7 @@ sudo parted -s /dev/nvme1n1 mkpart primary 0% 100%
 
 2. **Initialize the LUKS2 container and open it:**
 Set a strong backup passphrase—this remains your emergency recovery method if Tang is unreachable.
+When we got message `Are you sure? (Type 'yes' in capital letters)`, enter `YES`.
 ```bash
 sudo cryptsetup luksFormat --type luks2 /dev/nvme1n1p1
 sudo cryptsetup open /dev/nvme1n1p1 nvme_crypt
