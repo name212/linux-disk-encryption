@@ -1,6 +1,6 @@
 # linux-disk-encryption
 
-A ready-to-use setup for Network-Bound Disk Encryption (**NBDE**) of LUKS2 volumes using **Tang** and **Clevis**, protected by an IP-restricted **Nginx reverse proxy**.
+A ready-to-use setup for Network-Bound Disk Encryption (**NBDE**) of LUKS2 volumes using **Tang** and **Clevis**, protected by an IP-restricted **Nginx reverse proxy**, plus pre-built offline `.deb` repository images for air-gapped or degraded network recovery.
 
 ## Architecture & Security Model
 
@@ -8,27 +8,32 @@ The **Clevis (client on the storage server)** + **Tang (server on the local netw
 
 1. **Tang never stores your disk encryption keys.** The Tang host only stores its own asymmetric key pair (`.jwk` files) used for cryptographic exchanges.
 2. **The encrypted key lives inside the LUKS2 header on your server.** During binding, Clevis generates a high-entropy key, encrypts it with Tang's public key, and stores the resulting JWE payload in a LUKS2 keyslot.
-3. **Strict IP isolation via Nginx (`network_mode: host`).** The `tang` container binds exclusively to `127.0.0.1:7501`. The `tang-proxy` container runs as an unprivileged `nginx` user, validates environment variables on startup, listens on a dedicated static IP (`TANG_PROXY_ADDR`), and allows traffic only from the target server (`TANG_ALLOWED_IP`).
+3. **Zero host ports exposed by Tang (`tang_net` bridge).** The `tang` container runs in an isolated `/30` Docker bridge network (`172.31.255.252/30`) at a static internal IP (`172.31.255.254`) without publishing any ports on the host.
+4. **Hardened non-root Nginx proxy (`network_mode: host`).** Both containers run with `read_only: true`, `cap_drop: ["ALL"]`, and `no-new-privileges:true`. The `tang-proxy` container runs as unprivileged user `101:101` (`nginx`), validates `TANG_PROXY_ADDR`, `TANG_ALLOWED_IPS`, and `TANG_UPSTREAM` on startup, generates `/tmp/tang-proxy.conf` in `tmpfs`, and forwards requests only from allowed IPv4 addresses or CIDR subnets.
 
 ### Threat Model
 * **Only the storage server is stolen or seized:** The volume cannot be unlocked outside your local network without access to the Tang server.
 * **Only the Tang device (e.g., router) is stolen or compromised:** It holds neither your data nor the LUKS keys for your disks.
-* **Network outage or Tang is offline:** Automatic unlock will fail gracefully (`nofail`), and you can still unlock the volume manually using the backup LUKS2 passphrase.
+* **Network outage or Tang is offline:** Automatic unlock fails gracefully (`nofail`), and you can still unlock the volume manually using the backup LUKS2 passphrase.
 
 ---
 
 ## Repository Structure
 
 ```text
-tang-compose/
-├── Makefile                 # Multi-arch image builds and compose management
-├── makefile-inc/common/     # Shared Make utilities submodule
-├── compose.yaml             # Service definitions for tang and tang-proxy
-├── .env.example             # Environment variables template
+linux-disk-encryption/
+├── Makefile                                  # Entrypoint including build.mk and submodules
+├── build.mk                                  # Multi-arch build/push and compose targets (nbde/*)
+├── VERSION                                   # Release version prefix for built image tags
+├── docker-compose.yaml                       # Hardened Tang + Nginx proxy stack
+├── .env.example                              # Environment variables template
 ├── tang/
-│   └── Dockerfile           # Tang server image wrapper
-└── proxy/
-    └── Dockerfile           # Non-root Nginx proxy with validating entrypoint
+│   └── Dockerfile                            # Tang server image wrapper
+├── proxy/
+│   └── Dockerfile                            # Non-root Nginx proxy with validating entrypoint
+└── clevis-packages-dump/
+    └── debian-based/
+        └── Dockerfile                        # Multi-stage offline APT repo builder & extractor
 ```
 
 ---
@@ -56,50 +61,60 @@ sudo ip addr add 192.168.1.250/24 dev eth0
 
 ### 1.2. Build and Push Custom Multi-Arch Images (Optional)
 
-This repository supports multi-architecture builds (`linux/amd64`, `linux/arm64`) so you can mirror the images into your own container registry:
+You can use pre-built images from `name212/nbde` or build and push your own multi-architecture (`linux/amd64`, `linux/arm64`) images using `build.mk` (tags are versioned using the `VERSION` file):
 
 ```bash
 git clone --recurse-submodules <YOUR_REPO_URL>
-cd tang-compose
+cd linux-disk-encryption
 
-# Build and push both images to your registry
-make build/all REGISTRY=ghcr.io/your-username IMAGE_TAG=v1.0.0
+# Build and push Tang, Proxy, and offline Debian/Ubuntu Clevis repo images
+make nbde/build/all REGISTRY=your-dockerhub-user
+
+# Or build individual components:
+make nbde/build/tang REGISTRY=your-dockerhub-user
+make nbde/build/proxy REGISTRY=your-dockerhub-user
+make nbde/build/clevis-repo/debian-based REGISTRY=your-dockerhub-user
 ```
 
 ### 1.3. Configure and Start Docker Compose
 
-1. Copy `.env.example` to `.env` and adjust the values:
+1. Copy `.env.example` to `.env` and set your addresses:
 ```bash
 cp .env.example .env
 ```
 
 Example `.env`:
 ```env
-REGISTRY=ghcr.io/your-username
-IMAGE_TAG=v1.0.0
+TANG_IMAGE="name212/nbde:v1-tang-git.a50fcc7a_git.ada56bcf"
+TANG_PROXY_IMAGE="name212/nbde:v1-proxy-nginx-1.30.9-alpine3.24"
 
 # Dedicated IP:PORT for the Nginx proxy to listen on
-TANG_PROXY_ADDR=192.168.1.250:7500
+TANG_PROXY_ADDR="192.168.1.250:7500"
 
-# IPv4 address (or CIDR) of the storage server allowed to query Tang
-TANG_ALLOWED_IP=192.168.1.100
+# Comma-separated IPv4 addresses and/or CIDR subnets allowed to query Tang
+TANG_ALLOWED_IPS="192.168.1.100,192.168.1.101"
+
+# Optional overrides if 172.31.255.252/30 collides with existing Docker networks:
+# TANG_SUBNET="172.31.255.252/30"
+# TANG_INTERNAL_IP="172.31.255.254"
 ```
 
 2. Start the stack:
 ```bash
-make tang/run
-# Or directly with docker compose:
-# docker compose --env-file .env -f compose.yaml up -d
+make nbde/run
+# Management helpers:
+# make nbde/logs FOLLOW=true
+# make nbde/stop
 ```
 
-3. Verify connectivity **from the allowed storage server (`192.168.1.100`)**:
+3. Verify connectivity **from an allowed storage server (`192.168.1.100`)**:
 ```bash
 curl -s http://192.168.1
 ```
-You should receive a JSON response containing a `payload` field. Requests from any other IP on the network will receive `403 Forbidden`.
+You should receive a JSON response containing a `payload` field. Requests from any IP not listed in `TANG_ALLOWED_IPS` will receive `403 Forbidden`.
 
 4. **Back up your Tang keys:**
-On first startup, Tang generates two `.jwk` files inside `./tang-keys`. Store a copy of these files in your password manager or offline backup—they are required if you ever need to migrate Tang to replacement hardware.
+On first startup, Tang generates two `.jwk` files inside `./tang-keys` (or `TANG_KEYS_HOST_PATH`). Store a copy of these files in your password manager or offline backup—they are required if you ever need to migrate Tang to replacement hardware.
 
 ---
 ## Part 2. Configuring the Storage Server (NVMe + LUKS2 + Clevis)
@@ -131,7 +146,7 @@ sudo mkdir -p /mnt/data
 
 ### 2.2. Installing Clevis Client Packages
 
-Install `clevis` along with its LUKS and `systemd` integration packages for your distribution:
+#### Option A: Online Installation (Standard Repositories)
 
 * **Debian / Ubuntu:**
   ```bash
@@ -148,6 +163,23 @@ Install `clevis` along with its LUKS and `systemd` integration packages for your
   sudo pacman -S --needed clevis
   ```
 
+#### Option B: Offline Installation (Using Pre-Built `clevis-repo` Images)
+
+If the target Debian/Ubuntu host has no internet access or upstream repositories are unavailable, extract the pre-packaged `.deb` repository from the matching OS image (`ubuntu-26.04`, `ubuntu-24.04`, `debian-trixie`, or `debian-bookworm`):
+
+1. **Extract the offline APT repository on a machine with Docker:**
+```bash
+mkdir -p ./clevis-offline
+docker run --rm -v "$(pwd)/clevis-offline:/out" name212/nbde:v1-clevis-repo-ubuntu-24.04
+```
+
+2. **Copy `./clevis-offline` to the target server and run `install.sh`:**
+```bash
+cd /path/to/clevis-offline
+sudo ./install.sh
+```
+The script temporarily registers the local directory as a trusted APT source, installs `clevis`, `clevis-luks`, `clevis-systemd`, `cryptsetup`, and `parted` with all dependencies, and cleans up the temporary APT list file automatically.
+
 ### 2.3. Binding the LUKS2 Volume to Tang
 
 1. **Bind `/dev/nvme1n1p1` to your Tang proxy endpoint:**
@@ -160,7 +192,6 @@ Clevis will display the Tang signing key thumbprint and prompt `Do you wish to t
 ```bash
 sudo systemctl enable --now clevis-luks-askpass.path
 ```
-*(Note: On RHEL/Fedora systems, the unit may be named `clevis-luks-askpass.path`; verify with `systemctl list-unit-files | grep clevis`).*
 
 ### 2.4. Configuring `/etc/crypttab` and `/etc/fstab`
 
@@ -220,14 +251,14 @@ ip -br a
 sudo ip addr add 192.168.1.250/24 dev <INTERFACE_NAME>
 ```
 
-3. **Restore your backed-up `.jwk` files into `./tang-keys/` and start the stack:**
+3. **Restore your backed-up `.jwk` files into `./tang-keys/` (or your configured `TANG_KEYS_HOST_PATH`) and start the stack:**
 ```bash
 mkdir -p tang-keys
 cp /path/to/backup/*.jwk ./tang-keys/
-make tang/run
+make nbde/run
 ```
 
-4. **Reboot or unlock the storage server.** Once the primary router/Tang host is repaired, remove the temporary IP alias from the backup device:
+4. **Reboot or unlock the storage server.** Once the primary router/Tang host is repaired, stop the backup stack (`make nbde/stop`) and remove the temporary IP alias from the backup device:
 ```bash
 sudo ip addr del 192.168.1.250/24 dev <INTERFACE_NAME>
 ```
@@ -241,15 +272,15 @@ sudo ip addr del 192.168.1.250/24 dev <INTERFACE_NAME>
 
 The Clevis JWE metadata is stored directly inside the LUKS2 header on the NVMe drive itself, so the drive remains self-contained when moved to new hardware:
 
-1. **Install Clevis packages** on the new server (see Section 2.2) and enable the `systemd` askpass watcher:
+1. **Install Clevis packages** on the new server (online or offline via `clevis-repo`, see Section 2.2) and enable the `systemd` askpass watcher:
 ```bash
 sudo systemctl enable --now clevis-luks-askpass.path
 ```
 
 2. **Allow the new server's IP in Tang Proxy:**
-Update `TANG_ALLOWED_IP` in `.env` on the Tang host (or assign the old server's static IP to the new server) and reload the stack:
+Add the new server's IPv4 address (or subnet) to the comma-separated `TANG_ALLOWED_IPS` list in `.env` on the Tang host and reload the stack:
 ```bash
-make tang/run
+make nbde/run
 ```
 
 3. **Configure `/etc/crypttab` and `/etc/fstab` on the new server:**
