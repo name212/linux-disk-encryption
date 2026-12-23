@@ -8,8 +8,8 @@ The **Clevis (client on the storage server)** + **Tang (server on the local netw
 
 1. **Tang never stores your disk encryption keys.** The Tang host only stores its own asymmetric key pair (`.jwk` files) used for cryptographic exchanges.
 2. **The encrypted key lives inside the LUKS2 header on your server.** During binding, Clevis generates a high-entropy key, encrypts it with Tang's public key, and stores the resulting JWE payload in a LUKS2 keyslot.
-3. **Zero host ports exposed by Tang (`tang_net` bridge).** The `tang` container runs in an isolated `/30` Docker bridge network (`172.31.255.252/30`) at a static internal IP (`172.31.255.254`) without publishing any ports on the host.
-4. **Hardened non-root Nginx proxy (`network_mode: host`).** Both containers run with `read_only: true`, `cap_drop: ["ALL"]`, and `no-new-privileges:true`. The `tang-proxy` container runs as unprivileged user `101:101` (`nginx`), validates `TANG_PROXY_ADDR`, `TANG_ALLOWED_IPS`, and `TANG_UPSTREAM` on startup, generates `/tmp/tang-proxy.conf` in `tmpfs`, and forwards requests only from allowed IPv4 addresses or CIDR subnets.
+3. **Zero host ports exposed by Tang (`tang_net` bridge).** The `tang` container runs in an isolated `/30` Docker bridge network (`172.31.255.252/30`) at a static internal IP (`172.31.255.254:8080`), drops all Linux capabilities except `CHOWN`/`SETUID`/`SETGID`, and stores keys in `./tang-keys:/db` without publishing any host ports.
+4. **Hardened non-root Nginx proxy (`network_mode: host`).** The `tang-proxy` container runs with `read_only: true`, `cap_drop: ["ALL"]`, `no-new-privileges:true`, and unprivileged user `101:101` (`nginx`), validates `TANG_PROXY_ADDR`, `TANG_ALLOWED_IPS`, and `TANG_UPSTREAM` on startup, generates `/tmp/tang-proxy.conf` in `tmpfs`, and forwards requests only from allowed IPv4 addresses or CIDR subnets.
 
 ### Threat Model
 * **Only the storage server is stolen or seized:** The volume cannot be unlocked outside your local network without access to the Tang server.
@@ -143,13 +143,14 @@ We **HIGH** recommended copy next steps to standalone file (for example `/root/e
 **ATTENTION!** If you encrypt multiple devices, crypttab device name (`nvme_crypt`)
 **SHOULD BE DIFFERENT** for each device!
 
-Replace example device and mount point to your settings via: 
+Replace the example device, partition, and mount point with your values (replace the partition **before** the base device path so `/dev/nvme1n1p1` is not partially matched):
 ```bash
-sed -i 's|/dev/nvme1n1|YOUR_OWN_DEVICE|' /root/enc-instruction.md 
-sed -i 's|/dev/nvme1n1p1|YOUR_OWN_PARTITION|' /root/enc-instruction.md 
-sed -i 's|/mnt/data|YOUR_OWN_MOUNT_POINT|' /root/enc-instruction.md 
-sed -i 's|http://192.168.1.250:7500|YOUR_OWN_TANG_SERVER_URL|' /root/enc-instruction.md 
-sed -i 's|nvme_crypt|YOUR_OWN_CRYPT_TAB_NAME|' /root/enc-instruction.md 
+sed -i 's|/dev/nvme1n1p1|YOUR_OWN_PARTITION|g' /root/enc-instruction.md
+sed -i 's|/dev/nvme1n1|YOUR_OWN_DEVICE|g' /root/enc-instruction.md
+sed -i 's|/mnt/data|YOUR_OWN_MOUNT_POINT|g' /root/enc-instruction.md
+sed -i 's|http://192.168.1.250:7500|YOUR_OWN_TANG_SERVER_URL|g' /root/enc-instruction.md
+sed -i 's|nvme_crypt|YOUR_OWN_CRYPT_TAB_NAME|g' /root/enc-instruction.md
+sed -i 's|-L data|-L YOUR_OWN_FS_LABEL|g' /root/enc-instruction.md
 ```
 
 and use instructions from prepared `/root/enc-instruction.md` for prevent **LOST** data!
@@ -175,10 +176,11 @@ sudo cryptsetup luksFormat --type luks2 /dev/nvme1n1p1
 sudo cryptsetup open /dev/nvme1n1p1 nvme_crypt
 ```
 
-3. **Format the unlocked mapper device with `ext4` and create a mount point:**
+3. **Format the unlocked mapper device with `ext4`, create a mount point, and mount it:**
 ```bash
 sudo mkfs.ext4 -m 1 -L data /dev/mapper/nvme_crypt
 sudo mkdir -p /mnt/data
+sudo mount /dev/mapper/nvme_crypt /mnt/data
 ```
 
 ### 2.2. Installing Clevis Client Packages
@@ -238,18 +240,25 @@ echo "CRYPT_UUID=$(sudo blkid -s UUID -o value /dev/nvme1n1p1)"
 echo "FS_UUID=$(sudo blkid -s UUID -o value /dev/mapper/nvme_crypt)"
 ```
 
-2. **Add the LUKS mapping to `/etc/crypttab`** using `CRYPT_UUID`:
+2. **Add the LUKS mapping to `/etc/crypttab`** using `CRYPT_UUID` (do **not** add `nofail` here, otherwise `systemd-cryptsetup-generator` skips automatic startup on boot):
 ```text
-nvme_crypt  UUID=<CRYPT_UUID>  none  luks,discard,nofail,_netdev
+nvme_crypt  UUID=<CRYPT_UUID>  none  luks,discard,_netdev,tries=3,x-systemd.device-timeout=20s
 ```
 
 3. **Add the mount entry to `/etc/fstab`** using `FS_UUID`:
 ```text
-UUID=<FS_UUID>  /mnt/data  ext4  defaults,nofail,discard,_netdev  0  2
+UUID=<FS_UUID>  /mnt/data  ext4  defaults,nofail,discard,_netdev,x-systemd.device-timeout=20s  0  2
 ```
 
-* **`_netdev`**: Instructs `systemd` to wait until the network stack is online before attempting to unlock and mount the device.
-* **`nofail`**: Prevents boot hangs if the Tang server is unreachable or the drive is detached.
+4. **Enable required `systemd` targets and reload daemon:**
+```bash
+sudo systemctl enable remote-cryptsetup.target systemd-networkd-wait-online.service
+sudo systemctl daemon-reload
+```
+
+* **`_netdev`**: Moves the cryptsetup unit under `remote-cryptsetup.target` so `systemd` waits until the network stack is online.
+* **`tries=3,x-systemd.device-timeout=20s`**: Allows up to 3 unlock attempts against Tang while capping the total wait time at 20 seconds instead of the default 90s.
+* **`nofail` (in `/etc/fstab`)**: Allows the OS to finish booting cleanly even if unlocking failed.
 * **`discard`**: Enables TRIM passthrough for NVMe longevity (alternatively, rely on `fstrim.timer`).
 
 ### 2.5. Pre-Reboot Verification
@@ -257,12 +266,12 @@ UUID=<FS_UUID>  /mnt/data  ext4  defaults,nofail,discard,_netdev  0  2
 Test automatic unlocking and mounting without rebooting the server:
 
 ```bash
-# Unmount if mounted, then close the LUKS device
+# Unmount and close the LUKS device
 sudo umount /mnt/data 2>/dev/null || true
 sudo cryptsetup close nvme_crypt
 
-# Trigger Clevis unlock via Tang and mount via fstab
-sudo clevis luks unlock -d /dev/nvme1n1p1 -n nvme_crypt
+# Trigger systemd remote-cryptsetup target and mount via fstab
+sudo systemctl start remote-cryptsetup.target
 sudo mount -a
 
 # Confirm the volume is mounted
@@ -323,10 +332,11 @@ make nbde/run
 3. **Configure `/etc/crypttab` and `/etc/fstab` on the new server:**
 Create the mount point (`sudo mkdir -p /mnt/data`), retrieve the `CRYPT_UUID` and `FS_UUID` via `blkid` (see Section 2.4), and add the entries with `_netdev,nofail`.
 
-4. **Reload `systemd` and mount:**
+4. **Enable `remote-cryptsetup.target`, reload `systemd`, and mount:**
 ```bash
+sudo systemctl enable remote-cryptsetup.target systemd-networkd-wait-online.service
 sudo systemctl daemon-reload
-sudo systemctl start cryptsetup.target
+sudo systemctl start remote-cryptsetup.target
 sudo mount -a
 ```
 
