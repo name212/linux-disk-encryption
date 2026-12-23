@@ -4,7 +4,7 @@
 _NBDE_ROOT_DIR_SLASH := $(dir $(realpath $(lastword $(MAKEFILE_LIST))))
 _NBDE_ROOT_DIR := $(_NBDE_ROOT_DIR_SLASH:/=)
 
-REGISTRY ?= name212/nbde
+REGISTRY ?= nmit212/nbde
 
 PLATFORMS ?= linux/amd64,linux/arm64
 
@@ -26,7 +26,7 @@ function nbde_image_tag() { \
 	local image_suffix="$$1"; \
 	if [ -z "$$image_suffix" ]; then \
 		echo_error "image suffix is empty"; \
-		return 1;
+		return 1; \
 	fi; \
 	local version=""; \
 	local version_file="$(_NBDE_ROOT_DIR_SLASH)/VERSION"; \
@@ -90,9 +90,8 @@ nbde/build/clevis-repo/debian-based: docker/buildx/install-qemu ## Build and pus
 		if ! target_tag="$$(nbde_image_tag "$(CLEVIS_REPO_PREFIX_FOR_SUFFIX)-$${os}")"; then \
 			exit_with_err "Cannot get clevis repo target image tag for os $$os"; \
 		fi; \
-		declare -A build_args=( \
-			["BASE_IMAGE"]="$$os" \
-		); \
+		declare -A build_args=(); \
+		build_args["BASE_IMAGE"]="$$os"; \
 		res_tag=""; \
 		if ! RES_TAG_DEST_VAR="res_tag" docker_build_and_push docker_build \
 			"$$target_tag" \
@@ -123,9 +122,8 @@ nbde/build/tang: docker/buildx/install-qemu ## Build and push multi-arch Tang im
 	if ! target_tag="$$(nbde_image_tag "tang-$(TANG_VERSION)")"; then \
 		exit_with_err "Cannot get tang target image tag"; \
 	fi; \
-	declare -A build_args=( \
-		["TANG_IMAGE"]="$(TANG_BASE_IMAGE)" \
-	); \
+	declare -A build_args=(); \
+	build_args["TANG_IMAGE"]="$(TANG_BASE_IMAGE)"; \
 	res_tag=""; \
 	if ! RES_TAG_DEST_VAR="res_tag" docker_build_and_push docker_build \
 		"$$target_tag" \
@@ -151,9 +149,8 @@ nbde/build/proxy: docker/buildx/install-qemu ## Build and push multi-arch Tang P
 	if ! target_tag="$$(nbde_image_tag "$$tag_suffix")"; then \
 		exit_with_err "Cannot get proxy target image tag"; \
 	fi; \
-	declare -A build_args=( \
-		["NGINX_IMAGE"]="$(NGINX_BASE_IMAGE)" \
-	); \
+	declare -A build_args=(); \
+	build_args["NGINX_IMAGE"]="$(NGINX_BASE_IMAGE)"; \
 	res_tag=""; \
 	if ! RES_TAG_DEST_VAR="res_tag" docker_build_and_push docker_build \
 		"$$target_tag" \
