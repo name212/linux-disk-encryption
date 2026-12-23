@@ -320,7 +320,7 @@ sudo ip addr del 192.168.1.250/24 dev <INTERFACE_NAME>
 
 The Clevis JWE metadata is stored directly inside the LUKS2 header on the NVMe drive itself, so the drive remains self-contained when moved to new hardware:
 
-1. **Install Clevis packages** on the new server (online or offline via `clevis-repo`, see Section 2.2) and enable the `systemd` askpass watcher:
+1. **Install Clevis packages, crypto and parted** on the new server (online or offline via `clevis-repo`, see Section 2.2) and enable the `systemd` askpass watcher:
 ```bash
 sudo systemctl enable --now clevis-luks-askpass.path
 ```
