@@ -164,7 +164,7 @@ nbde/build/proxy: docker/buildx/install-qemu ## Build and push multi-arch Tang P
 
 
 
-nbde/build/all: nbde/build/tang nbde/build/proxy nbde/build/clevis-repo/debian-based ## Build and push all multi-arch images
+nbde/build/all: nbde/build/tang nbde/build/proxy ## Build and push all multi-arch images
 
 ##@ NBDE. Docker Compose
 
