@@ -38,11 +38,8 @@ trap 'rm -f "$LIST_FILE"' EXIT
 
 apt-get update -o Dir::Etc::sourcelist="$LIST_FILE" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"
 EOF
-    printf 'apt-get install -y --no-install-recommends %s\n' "${TARGET_PACKAGES}" >> /offline-repo/install.sh && \
-    cat << 'EOF' >> /offline-repo/install.sh
 
-echo "Offline installation completed successfully."
-EOF
+RUN printf 'apt-get install -y --no-install-recommends %s\n' "${TARGET_PACKAGES}" >> /offline-repo/install.sh && \
     chmod 755 /offline-repo/install.sh && \
     rm -rf /var/lib/apt/lists/*
 
